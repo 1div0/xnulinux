@@ -23,8 +23,11 @@ their install names change (otherwise their first page fails validation in every
 | `com.apple.kext.triggers` | Apple open-source `autofs-322` (CDDL-1.0 / APSL-2.0) | |
 | `com.apple.filesystems.nfs` | Apple open-source `NFS-343.100.5` (APSL-2.0 / BSD; NFSv2/v3/v4.0 client VFS) | |
 
-Every kext is compiled from source as arm64e with this kernel's own compile flags (`scripts/free-kc/kcc.py`), and
-linked into the collection by `scripts/kclink` the way xnulinux's own kexts are.
+Every kext compiled by `scripts/free-kc/kcc.py` (including the free corecrypto kext) is built from source as arm64e with
+this kernel's compile flags except for the ISA target flags in `scripts/darwin-target-flags.txt`, and linked into the
+collection by `scripts/kclink` the way xnulinux's own kexts are. That target file applies only to those `kcc.py`-built
+kexts and the Darwin Venus build (`gpu/venus/build-darwin.sh`); kexts built with `build-native-kext.py`, XNU itself, and
+the rest of the Metal stack are unchanged, so the kernel itself may still require a newer CPU.
 
 Nothing of Apple's is read to make it. `kclink` links kexts into an existing collection, so `scripts/free-kc/mk-template.py`
 first makes an empty one: an `MH_FILESET` with the kernel's segments at the addresses in `scripts/free-kc/layout.json`
