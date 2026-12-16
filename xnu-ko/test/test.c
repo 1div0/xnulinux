@@ -228,10 +228,31 @@ unsigned int fki_chan_state(unsigned int n, unsigned long *in, unsigned long *ou
 	return (c->dev ? FKI_CHAN_OPEN : 0) | (c->hup ? FKI_CHAN_HUP : 0);
 }
 unsigned int fki_events(void) { unsigned int e = host_events; host_events = 0; return e; }
-int fki_contig_alloc(unsigned long size, struct fki_region *r) { asked = size; return -12; }
-void fki_contig_free(struct fki_region *r) {}
-int fki_window_l1(unsigned long va, unsigned long long **l1_va, fki_u64 *l1_pa) { return -95; }
-void fki_window_set(unsigned long long *slot, fki_u64 desc) {}
+static int contig_ok, contig_frees;
+static unsigned long long *win_l1_ret;
+static int win_l1_err = -95;
+static int win_set_calls;
+int fki_contig_alloc(unsigned long size, struct fki_region *r)
+{
+	asked = size;
+	if (!contig_ok) return -12;
+	/* Only the 4 KB L2 table page is dereferenced by these tests. */
+	void *p = calloc(1, 4096);
+	if (!p) return -12;
+	r->va = p;
+	r->pa = size == 4096 ? 0x40001000ULL : 0x40000000ULL;
+	r->size = size == 4096 ? 4096 : (size + 0x1fffffULL) & ~0x1fffffULL;
+	r->handle = p;
+	return 0;
+}
+void fki_contig_free(struct fki_region *r) { contig_frees++; free(r->handle); }
+int fki_window_l1(unsigned long va, unsigned long long **l1_va, fki_u64 *l1_pa)
+{
+	(void)va;
+	if (win_l1_ret) { *l1_va = win_l1_ret; *l1_pa = 0x50000000ULL; return 0; }
+	return win_l1_err;
+}
+void fki_window_set(unsigned long long *slot, fki_u64 desc) { *slot = desc; win_set_calls++; }
 int fki_kmem_alloc(unsigned long size, unsigned long high_va, fki_u64 pa_base, struct fki_region *r) { asked = size; return -12; }
 int fki_kmem_alias(struct fki_region *r, unsigned long va, unsigned long size) { return -95; }
 void fki_kmem_free(struct fki_region *r) {}
@@ -1457,6 +1478,61 @@ static int c_mode3_ask_el0(void) { return mode3(1, 4096, -12, M3_HEAD + (4096ULL
 static int c_mode3_56g(void) { return mode3(0, 56 << 10, -22, 0) || said_ram(); }
 static int c_mode3_56g_el0(void) { return mode3(1, 56 << 10, -22, 0) || said_ram(); }
 static int c_mode3_55g(void) { return mode3(0, 55 << 10, -12, M3_HEAD + (55ULL << 30)); }
+static int c_mode3_win_fail(void)
+{
+	unsigned long n = collection();
+
+	firmware[0].name = image; firmware[0].data = file; firmware[0].size = n;
+	mode = 3; ram_mb = 64; fb_width = 0;
+	contig_ok = 1; win_l1_ret = 0; win_l1_err = -95;
+	if (insmod(-95, 0)) return 1;
+	if (win_set_calls != 0 || contig_frees != 2) {
+		printf("test: mode 3 win fail: set=%d frees=%d\n", win_set_calls, contig_frees);
+		return 1;
+	}
+	if (!strstr(last_log, "top window L1 failed, err")) {
+		printf("test: did not report window L1 error: \"%s\"\n", last_log);
+		return 1;
+	}
+	return 0;
+}
+static int c_mode3_win_busy(void)
+{
+	static unsigned long long fake_l1[512];
+	unsigned long n = collection();
+	unsigned idx = ((KV & ~0x1fffffULL) >> 30) & 511;
+
+	firmware[0].name = image; firmware[0].data = file; firmware[0].size = n;
+	mode = 3; ram_mb = 64; fb_width = 0;
+	contig_ok = 1; win_l1_ret = fake_l1;
+	fake_l1[idx] = 0xdeadbeef0003ULL;	/* already used by Linux */
+	if (insmod(-16, 0)) return 1;
+	if (fake_l1[idx] != 0xdeadbeef0003ULL || win_set_calls != 0 || contig_frees != 2) {
+		printf("test: mode 3 win busy: slot=%#llx set=%d frees=%d\n",
+		       fake_l1[idx], win_set_calls, contig_frees);
+		return 1;
+	}
+	return 0;
+}
+static int c_mode3_win_cleanup(void)
+{
+	static unsigned long long fake_l1[512];
+	unsigned idx = ((KV & ~0x1fffffULL) >> 30) & 511;
+
+	fake_l1[idx] = 0x40001000ULL | 3;
+	fake_l1[idx + 1] = 0x60000000ULL | 3;	/* Linux entry we do not own */
+	window_l1 = fake_l1;
+	window_slot = &fake_l1[idx];
+	window_owned[idx] = 1;
+	xnu_cleanup();
+	if (fake_l1[idx] != 0 || fake_l1[idx + 1] != (0x60000000ULL | 3) ||
+	    win_set_calls != 1 || window_l1 != 0 || window_slot != 0) {
+		printf("test: mode 3 cleanup: owned=%#llx linux=%#llx set=%d\n",
+		       fake_l1[idx], fake_l1[idx + 1], win_set_calls);
+		return 1;
+	}
+	return 0;
+}
 
 /* ---- a kernel collection: its entries, its symbols, where it is placed, and what an EL0 host patches in it ---- */
 
@@ -1731,6 +1807,9 @@ static const struct { const char *what; int (*run)(void); } cases[] = {
 	{ "mode 3, ram_mb of 55 GiB: asked of the host", c_mode3_55g },
 	{ "mode 3, ram_mb of 56 GiB: refused before the host is asked, and said", c_mode3_56g },
 	{ "mode 3 on an EL0 host, ram_mb of 56 GiB: the same", c_mode3_56g_el0 },
+	{ "mode 3: window L1 error fails cleanly and logs errno", c_mode3_win_fail },
+	{ "mode 3: occupied L1 slot fails with -EBUSY and keeps Linux entry", c_mode3_win_busy },
+	{ "mode 3: cleanup clears owned L1 slots and flushes TLB without touching Linux slots", c_mode3_win_cleanup },
 	{ "a kernel collection: its kernel entry found, its segments placed, its symbols looked up", c_kc },
 	{ "EL0 host: the collection's traps and ID register reads patched and no other word; corecrypto's digest and integrity check", c_patch },
 };

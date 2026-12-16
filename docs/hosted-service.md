@@ -32,10 +32,11 @@ None of it is Apple's, and every artifact comes with its source.
 | kernel command line | `vm-install-fki-service.sh` | | `mem=`, `nokaslr`, `log_buf_len=`; the carve-out (`carve_base`, `carve_mb`) sized for each host model |
 | on Mac hosts | `scripts/krun-vm.sh`, `install-krun-agent.sh`, krunkit (Apache-2.0) | | the Linux VM with virtio-gpu Venus; a launchd agent keeps it running |
 
-The host Linux is a stock arm64 distribution kernel (Ubuntu 24.04 is tested) with 4K pages. The CPU needs PAC
-(`FEAT_PAuth`), and Linux must run at EL1, not as a bare-metal VHE kernel at EL2 (`kvm-arm.mode=nvhe` on a DGX Spark).
-Linux must use 48-bit addresses (`arm64.nolva` on a kernel that would use `FEAT_LPA2`), and the CPU must not have stage 1
-permission indirection (`FEAT_S1PIE`), which Linux always turns on. `fki.ko` refuses to load otherwise.
+The host Linux is a stock arm64 distribution kernel (Ubuntu 24.04 is tested). It must use 4 KiB pages and 48-bit virtual
+addresses (`arm64.nolva` on a kernel that would use `FEAT_LPA2`). The CPU needs PAC (`FEAT_PAuth`), and Linux must run
+at EL1, not as a bare-metal VHE kernel at EL2 (`kvm-arm.mode=nvhe` on a DGX Spark). `fki.ko` refuses to load at EL2 or
+without PAC. The module rejects active 52-bit addressing (`TCR_EL1.DS`) or stage 1 permission indirection
+(`TCR2_EL1.PIE`). It reads `TCR2_EL1` only on CPUs that implement it.
 
 ### 2.2 The kernel kit
 

@@ -2536,7 +2536,7 @@ static int run_m2b(void)
 	}
 	unsigned long long *l1; fki_u64 l1pa;
 	err = fki_window_l1(XNU_WINDOW_BASE, &l1, &l1pa);
-	if (err) { logs("xnu: no L1 table for the top window"); return err; }
+	if (err) { logkv("xnu: top window L1 failed, err", (u64_t)err); return err; }
 	unsigned idx = (XNU_WINDOW_BASE >> 30) & 511;
 	logkv("xnu: top window L1 table at phys", l1pa);
 	logkv("xnu: L1 slot", idx);
