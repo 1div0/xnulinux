@@ -23,12 +23,14 @@ cat > "$P/scripts/free-kc/lib.sh" <<'EOF'
 O=$HOME/w/free-kc/obj
 nfs_kexts() { mkdir -p "$O/specs"; for k in triggers nfs; do echo "{\"name\": \"$k\"}" > "$O/specs/$k.json"; done; echo "nfs kexts: built"; }
 EOF
-# the kernel's slots from layout numbers (scripts/free-kc/kernel-slots.py, which the tree may or may not have yet): a stand-in
+# the kernel's slots from layout numbers (scripts/free-kc/kernel-slots.py): a stand-in that says which kernelcache it was given
 SLOTS=$P/scripts/free-kc/kernel-slots.py; mkdir -p "$P/scripts/free-kc"
 cat > "$SLOTS" <<'EOF'
 import sys
-assert sys.argv[1].endswith('scripts/free-kc/layout.json') and sys.argv[2] == 'out/k27/kernel-k27.macho', sys.argv
-open(sys.argv[sys.argv.index('--write') + 1], 'w').write('slots from the layout numbers\n'); print('kernel slots: written')
+a = sys.argv
+assert a[1].endswith('scripts/free-kc/layout.json') and a[2] == 'out/k27/kernel-k27.macho', a
+open(a[a.index('--write') + 1], 'w').write('slots from the layout numbers\n')
+print('kernel slots: written' + (', checked against ' + a[a.index('--kernelcache') + 1] if '--kernelcache' in a else ''))
 EOF
 mkdir -p "$P/xnu-patches/include" "$P/xnu-patches/corecrypto/include/corecrypto" "$P/xnu-patches/corecrypto/kernel" \
   "$P/build/IONetworkingFamily-188" "$X/bsd" "$D/k27" "$D/scripts" "$D/out/kc" "$VM/lib/firmware"
@@ -45,7 +47,7 @@ cat > "$P/xnu-patches/0001-a.patch" <<'EOF'
 +int a = 1;
 EOF
 echo 'mkdir -p out/k27; echo kernel > out/k27/kernel-k27.macho; echo built >> k27/builds; echo "kernel built"' > "$D/k27/build-kernel27.sh"
-: > "$D/k27/segaddrs.sh"; echo 'pass' > "$D/k27/kc27-layout.py"
+: > "$D/k27/segaddrs.sh"
 cat > "$D/scripts/build-native-kext.py" <<'EOF'
 import os, sys
 d = 'out/x12377/native-kexts/' + sys.argv[1]; os.makedirs(d, exist_ok=True)
@@ -66,16 +68,9 @@ check "without Apple's kernelcache: xnulinux's kexts are built all the same ($ke
 check '... against build/netinc, which is set up' [ -L "$P/build/netinc/IOKit/network" ]
 check '... and no collection of Apple kexts is linked or installed' not test -e "$F/kc.bin" -o -e "$D/out/k27/natives.txt"
 check '... nor the NFS kexts that go with them' not grep -q 'nfs kexts: built' "$T/out"
-check '... the kernel gets its slots from the layout numbers, there being no kernelcache to take them from' \
-  grep -qx 'slots from the layout numbers' "$D/k27/segaddrs.sh"
+check '... the kernel gets its slots from the layout numbers, with no kernelcache to check them against' \
+  eval "grep -qx 'slots from the layout numbers' '$D/k27/segaddrs.sh' && ! grep -q 'checked against' '$T/out'"
 check '... and is linked again for them, once' [ "$(grep -c built "$D/k27/builds")" = 2 ]
-[ $FAILED = 0 ] || sed 's/^/    | /' "$T/out"
-
-# a tree that has no kernel-slots.py: the slots are left as they are and the script ends as well
-rm -rf "$D/out/x12377" "$VM/lib/firmware/xnu" "$SLOTS" "$D/k27/builds"; : > "$D/k27/segaddrs.sh"
-/bin/bash "$P/scripts/vm-xnu-rebuild.sh" > "$T/out" 2>&1; s=$?
-check 'without kernel-slots.py in the tree: the script ends well, the slots untouched, the kernel linked once' \
-  [ $s = 0 -a ! -s "$D/k27/segaddrs.sh" -a "$(grep -c built "$D/k27/builds")" = 1 ]
 [ $FAILED = 0 ] || sed 's/^/    | /' "$T/out"
 
 # XNU_ASSERTIONS=0: the option's patch after the series; without it again, the file it changed is the tree's own
@@ -112,13 +107,9 @@ check "... which keeps Apple's kexts of scripts/apple-kc/keep.txt, but not Apple
 [ $FAILED = 0 ] || sed 's/^/    | /' "$T/out"
 rm -f "$D/out/kc/kc27.bin" "$F/kc.bin" "$D/out/k27/kc-k27.bin" "$D/out/k27/natives.txt"
 echo kernelcache > "$T/temporary-kernelcache"
-cat > "$D/k27/kc27-layout.py" <<'EOF'
-import os, sys
-assert sys.argv[1] == os.environ['KERNELCACHE_FOR_KIT']
-print('slots read from temporary kernelcache')
-EOF
 KERNELCACHE_FOR_KIT="$T/temporary-kernelcache" /bin/bash "$P/scripts/vm-xnu-rebuild.sh" > "$T/out" 2>&1; s=$?
-check 'kit build: slots come from the supplied kernelcache' eval '[ "$s" = 0 ] && grep -q "slots read from temporary kernelcache" "$T/out"'
+check 'kit build: the layout numbers are checked against the supplied kernelcache' \
+  eval '[ "$s" = 0 ] && grep -qx "kernel slots: written, checked against $T/temporary-kernelcache" "$T/out"'
 check 'kit build: writes native descriptions without linking or installing a mixed collection' \
   eval '[ -s "$D/out/k27/natives.txt" ] && [ ! -e "$F/kc.bin" ] && [ ! -e "$D/out/k27/kc-k27.bin" ]'
 KERNELCACHE_FOR_KIT="$T/absent" /bin/bash "$P/scripts/vm-xnu-rebuild.sh" > "$T/out" 2>&1; s=$?

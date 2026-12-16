@@ -49,7 +49,7 @@ The host Linux is a stock arm64 distribution kernel (Ubuntu 24.04 is tested) wit
 | `kit.json` | for `link.sh`: the sha256 of the one kernelcache it links against and Apple's IPSW URL for it, the Apple kexts to keep (`scripts/apple-kc/keep.txt`), the pointers to rebind, AMFI's platform version |
 | `scripts/apple-kc/{link.sh,im4p.py}`, `scripts/kclink/{kclink,kextld,macho}.py`, `scripts/kc-amfi-platform.py` | the user-side linker and scripts (GPL-2.0-only), included in the release archive |
 
-The kernel's segment slots are laid out for one macOS build (today 27.2, `26B123`, `kernelcache.release.vma2`). Each
+The kernel's segment slots are laid out for one macOS build (today 27.3, `26C62`, `kernelcache.release.vma2`; `scripts/apple-kc/macos.json`). Each
 macOS build we support gets its own kit, and `link.sh` refuses any other kernelcache. The release runner reads
 the kernelcache to place the kernel's segments, records its SHA-256 and removes the temporary file before packaging.
 The released kit contains the source-built components and the linker.
@@ -119,7 +119,7 @@ Apple's installer (`tart` or another Virtualization.framework installer).
    ```
    /opt/xnulinux/kit/scripts/apple-kc/link.sh /opt/xnulinux/kit
    ```
-   It downloads only `kernelcache.release.vma2` from Apple's macOS 27.2 IPSW (HTTP range requests, about 81 MB, not the
+   It downloads only `kernelcache.release.vma2` from Apple's macOS 27.3 IPSW (HTTP range requests, about 81 MB, not the
    whole IPSW) and checks its sha256 against `kit.json`. It then links the Apple kexts the kit names (31, 72 with their dependencies) with our kernel
    and kexts using `scripts/kclink`, and installs the result as `/lib/firmware/xnu/kc-apple.bin`. The adjacent
    `kc-apple.bin.corecrypto.sha256` holds the SHA-256 of corecrypto's loaded segments before EL0 instruction patching.
@@ -144,7 +144,7 @@ Apple's installer (`tart` or another Virtualization.framework installer).
 4. **macOS updates.** The user's disk and kernel collection must come from the builds the kit supports. When we
    ship a kit for a new macOS build, the user reruns step 1 (`link.sh` with the new kit) and step 2. Until then,
    macOS's Software Update must stay off: an updated disk will not match the kernel collection. If the disk's build is
-   older than the kernelcache's, set `AMFI_PLATFORM` (default 26; `scripts/kc-amfi-platform.py`) when running
+   older than the kernelcache's, set `AMFI_PLATFORM` (default 27, the 27.3 disk's; `scripts/kc-amfi-platform.py`; 26 for a 27.0.1 disk) when running
    `link.sh`.
 
 ## 5. Not ready yet

@@ -44,33 +44,37 @@
 extern "C" task_t kernel_task;
 extern "C" vm_offset_t ml_io_map(vm_offset_t, vm_size_t);   // machine_routines.h declares it to the kernel's own files only
 
-// macOS 27's offsets. The addresses in these comments are those of the 26.5 collection where each was first found; k27/TODO.md
-// names the same instruction of the same function in 27's.
-// IOMobileFramebufferLegacy (instance 0x1dd8)
-static constexpr size_t kCurrentSwap = 6720;       // the swap being programmed (swap_begin_gated 0x...dba5c, clean_queue_gated)
-static constexpr size_t kSwapQueueFirst = 6728;    // TAILQ head of the pending swaps
-static constexpr size_t kSwapQueueLast = 6736;     // its tqh_last
-static constexpr size_t kDisplayWidth = 7152;      // display_width() / display_height() (set_digital_out_mode block 0x...d6a60)
-static constexpr size_t kDisplayHeight = 7156;
-static constexpr size_t kSystemPowerState = 7180;  // u32: setPowerState's state (do_power_state_change_action_gated, request type 0)
-static constexpr size_t kAPIPowerState = 7184;     // u32: setAPIPowerState's state (power_state_change_interrupt, request type 1)
-static constexpr size_t kHardwarePowered = 7188;   // u32: the display is powered ("PowerStates-Cntr" in swap_wait_gated's report); with
+// macOS 27.3's offsets (26C62). The addresses in these comments are those of the 26.5 collection where each was first found; k27/TODO.md
+// names the same instruction of the same function in 27's. 27.3's IOMobileFramebuffer is 0x5c0 bytes larger than 27.2's (after
+// kHardwareStarted), which moves every field of IOMobileFramebufferLegacy by that, and IOMFBSwapIORequest has 160 bytes more before
+// kSwapInfoA, 392 before kSwapMainSurface and 656 before kSwapNext.
+// IOMobileFramebufferLegacy (instance 0x23a0)
+static constexpr size_t kCurrentSwap = 8192;       // the swap being programmed (swap_begin_gated 0x...dba5c, clean_queue_gated)
+static constexpr size_t kSwapQueueFirst = 8200;    // TAILQ head of the pending swaps
+static constexpr size_t kSwapQueueLast = 8208;     // its tqh_last
+static constexpr size_t kDisplayWidth = 8624;      // display_width() / display_height() (set_digital_out_mode block 0x...d6a60)
+static constexpr size_t kDisplayHeight = 8628;
+static constexpr size_t kSystemPowerState = 8652;  // u32: setPowerState's state (do_power_state_change_action_gated, request type 0)
+static constexpr size_t kAPIPowerState = 8656;     // u32: setAPIPowerState's state (power_state_change_interrupt, request type 1)
+static constexpr size_t kHardwarePowered = 8660;   // u32: the display is powered ("PowerStates-Cntr" in swap_wait_gated's report); with
                                                    // kHardwareStarted set, swap_wait fails kIOReturnOffline while it is 0 (0x...2d1e4)
-static constexpr size_t kSwapInfoHeld = 7634;      // u16: swap info notifications are held (notify_swap_done_gated 0x...d9430)
+static constexpr size_t kSwapWaitID = 8636;      // u32: the swap swap_wait is on (swap_wait_gated)
+static constexpr size_t kSwapInfoHeld = 9106;      // u16: swap info notifications are held (notify_swap_done_gated 0x...d9430)
 static constexpr size_t kSwapInfoTime = 264;       // the swap info's time (notify_swap_done_gated 0x...d93f0)
 // IOMobileFramebuffer (instance 144): set before power management in AppleParavirtDisplay's start_hardware block (0x...d8e90)
 static constexpr size_t kHardwareStarted = 140;
 // IOMFBSwapIORequest
-static constexpr size_t kSwapLayers = 984;         // bit i: layer i changes, to no surface: off (program_hardware_gated 0x...db858)
+static constexpr size_t kSwapLayers = 1144;         // bit i: layer i changes, to no surface: off (program_hardware_gated 0x...db858)
 static constexpr size_t kSwapSourceRects = 16;     // layer i's {x, y, width, height} in its surface at + 16 * i, 24.8 fixed point
 static constexpr size_t kSwapTargetRects = 80;     // and on the display
-static constexpr size_t kSwapDropReasons = 1004;    // programmed when nothing but bit 3 is set, else dropped (swap_begin_gated 0x...dbac0)
-static constexpr size_t kSwapInfoA = 912;         // swap info words 3 and 4 (notify_swap_done_gated 0x...d93f4)
-static constexpr size_t kSwapInfoB = 976;
-static constexpr size_t kSwapMainSurface = 2944;   // layer i's surface at + 8 * i
+static constexpr size_t kSwapDropReasons = 1164;    // programmed when nothing but bit 3 is set, else dropped (swap_begin_gated 0x...dbac0)
+static constexpr size_t kSwapInfoA = 1072;         // swap info words 3 and 4 (notify_swap_done_gated 0x...d93f4)
+static constexpr size_t kSwapInfoB = 1136;
+static constexpr size_t kSwapMainSurface = 3336;   // layer i's surface at + 8 * i
 static constexpr unsigned kSwapLayerCount = 4;
-static constexpr size_t kSwapNext = 3384;          // TAILQ entry of the queue
-static constexpr size_t kSwapPrev = 3392;
+static constexpr size_t kSwapSerial = 1140;     // u32: the swap's ID (swap_queue)
+static constexpr size_t kSwapNext = 4040;          // TAILQ entry of the queue
+static constexpr size_t kSwapPrev = 4048;
 // IOMFBNotifyRequest
 static constexpr size_t kNotifyAsyncReference = 24;   // OSAsyncReference64 of the user client (do_swap_info_notify_gated 0x...d9370)
 static constexpr size_t kNotifyMask = 120;            // which swap info words the client wants; bit 31: as 32-bit halves
@@ -243,7 +247,10 @@ private:
     uint32_t *fUnderlayRow;             // one row of the video as BGRA, then its luma and its chroma
     uint32_t *fUnderlayScaled;          // and at the width it has on the display
     uint64_t fUnderlayRowWidth;
-    int32_t fLuma[256], fCrRed[256], fCbGreen[256], fCrGreen[256], fCbBlue[256];   // times 256
+    // times 256; apart from the object, which an IOKit class may not make larger than 16 KB (IOMobileFramebufferLegacy's 27.3 instance
+    // is 9 KB of that)
+    struct YuvTables {int32_t luma[256], crRed[256], cbGreen[256], crGreen[256], cbBlue[256];};
+    YuvTables *fYuv;
     uint32_t fUnderlayMatrix, fUnderlayRefused;
     uint32_t fUnderlayBeat, fUnderlayHeld;   // the host's frame count at the last composite, and the wait for its next
     bool viewUnderlay(const Underlay &, UnderlayView &, uint64_t width, uint64_t height);
@@ -391,6 +398,8 @@ private:
     unsigned fRefreshLeft;
     unsigned fSwapInfoRead, fSwapInfoWrite;
 };
+// IOKit allocates a class's objects in one block of at most 16 KB, and 27.3's IOMobileFramebufferLegacy alone is 9 KB
+static_assert(sizeof(XnuDisplay) <= 16384, "XnuDisplay is larger than an IOKit object may be: allocate its tables apart");
 
 // Registered by the name of vma2's display class: WindowServer (SLCADisplay::read_pv_preferences, GenerateClientUUIDForDisplay)
 // takes an external display whose service is an AppleParavirtDisplay with a ParavirtDisplayPrefs dictionary for paravirtualized,
@@ -518,6 +527,10 @@ void XnuDisplay::stop(IOService *provider)
     fEntries = nullptr;
     if (fHalfToByte)
         IOFree(fHalfToByte, 16384);
+    if (fYuv)
+        IOFree(fYuv, sizeof(YuvTables));
+    fYuv = nullptr;
+    fUnderlayMatrix = 0;   // a new table is made for whatever matrix comes next
     if (fRow)
         IOFree(fRow, fRowBytes);
     if (fLine)
@@ -900,20 +913,20 @@ IOReturn XnuDisplay::swap_begin_gated()
 
 // CoreAnimation asks swap_wait, without blocking, whether its last swaps are done before it composes the next frame
 // (IOMFBDisplay::can_update_); after three swaps WindowServer found the display unready for good.
-// The family answers kIOReturnBusy for the last completed swap (+7164, swap_complete_gated) as long as no later one replaces it: a
+// The family answers kIOReturnBusy for the last completed swap (the swap ID at kSwapWaitID, swap_complete_gated) as long as no later one replaces it: a
 // display controller is still scanning out its surface (swap_wait_gated 0x...d3dc). Here the swap's surface was copied to the
 // scanout when it was programmed, so it is free; WindowServer, told it is busy, waited for its next display update to ask again,
 // and the screen updated at about 10 frames a second however little it drew.
 IOReturn XnuDisplay::swap_wait(IOMobileFramebufferUserClient *client, unsigned int swapID, unsigned int options, unsigned int timeout)
 {
     IOReturn result = IOMobileFramebufferLegacy::swap_wait(client, swapID, options, timeout);
-    if (result == kIOReturnBusy && (options & 0x7fffffffu) == 0 && swapID == at<uint32_t>(this, 7164)) {
+    if (result == kIOReturnBusy && (options & 0x7fffffffu) == 0 && swapID == at<uint32_t>(this, kSwapWaitID)) {
         fWaitReleased++;
         return kIOReturnSuccess;
     }
     if (result != kIOReturnSuccess && (++fWaitFailures <= 20 || fWaitFailures % 1000 == 0))
-        IOLog("XnuDisplay: swap_wait(%u, 0x%x, %u) = 0x%x (%llu failures): +7164 %u power %u/%u +7188 %u +140 0x%x current %p queue %p\n",
-              swapID, options, timeout, result, fWaitFailures, at<uint32_t>(this, 7164), at<uint32_t>(this, kSystemPowerState),
+        IOLog("XnuDisplay: swap_wait(%u, 0x%x, %u) = 0x%x (%llu failures): wait ID %u power %u/%u hardware powered %u started 0x%x current %p queue %p\n",
+              swapID, options, timeout, result, fWaitFailures, at<uint32_t>(this, kSwapWaitID), at<uint32_t>(this, kSystemPowerState),
               at<uint32_t>(this, kAPIPowerState), at<uint32_t>(this, kHardwarePowered), at<uint8_t>(this, kHardwareStarted),
               at<IOMFBSwapIORequest *>(this, kCurrentSwap), at<IOMFBSwapIORequest *>(this, kSwapQueueFirst));
     return result;
@@ -1065,8 +1078,8 @@ void XnuDisplay::updateCursor(IOSurface *surface, int32_t x, int32_t y)
 void XnuDisplay::program_hardware_gated()
 {
     IOMFBSwapIORequest *swap = at<IOMFBSwapIORequest *>(this, kCurrentSwap);
-    uint64_t &submitted = fSubmitTime[at<uint32_t>(swap, 980) % 16];
-    const uint64_t work = fSubmitWork[at<uint32_t>(swap, 980) % 16];
+    uint64_t &submitted = fSubmitTime[at<uint32_t>(swap, kSwapSerial) % 16];
+    const uint64_t work = fSubmitWork[at<uint32_t>(swap, kSwapSerial) % 16];
     if (submitted) {
         uint64_t waited = 0;
         absolutetime_to_nanoseconds(mach_absolute_time() - submitted, &waited);
@@ -1568,16 +1581,22 @@ bool XnuDisplay::viewUnderlay(const Underlay &under, UnderlayView &view, uint64_
     if (name && name->isEqualTo("ITU_R_601_4"))
         matrix = 601;
     OSSafeReleaseNULL(value);
+    if (!fYuv) {
+        fYuv = static_cast<YuvTables *>(IOMalloc(sizeof(YuvTables)));
+        if (!fYuv)
+            return false;
+        fUnderlayMatrix = 0;   // its tables are filled below
+    }
     if (matrix != fUnderlayMatrix) {
         fUnderlayMatrix = matrix;
         const int32_t crRed = matrix == 601 ? 409 : 459, cbGreen = matrix == 601 ? -100 : -55, crGreen = matrix == 601 ? -208 : -136,
                       cbBlue = matrix == 601 ? 516 : 541;
         for (int32_t i = 0; i < 256; i++) {
-            fLuma[i] = 298 * (i - 16) + 128;
-            fCrRed[i] = crRed * (i - 128);
-            fCbGreen[i] = cbGreen * (i - 128);
-            fCrGreen[i] = crGreen * (i - 128);
-            fCbBlue[i] = cbBlue * (i - 128);
+            fYuv->luma[i] = 298 * (i - 16) + 128;
+            fYuv->crRed[i] = crRed * (i - 128);
+            fYuv->cbGreen[i] = cbGreen * (i - 128);
+            fYuv->crGreen[i] = crGreen * (i - 128);
+            fYuv->cbBlue[i] = cbBlue * (i - 128);
         }
     }
     view.luma = bytes + lumaOffset;
@@ -1622,6 +1641,7 @@ static inline uint32_t byteOf(int32_t value)
 // A row of the display: the video where the desktop's pixels (premultiplied) let it through.
 void XnuDisplay::underlayRow(UnderlayView &view, uint32_t *line, int64_t y)
 {
+    const YuvTables &yuv = *fYuv;   // viewUnderlay made it, for the view it filled in
     const int64_t row = view.sourceY + ((y - view.targetY) * view.stepY >> 16), count = view.right - view.left;
     if (row != view.row) {   // the rows of the display a row of the video scales to share its conversion
         int64_t position = (view.left - view.targetX) * view.stepX;
@@ -1633,11 +1653,11 @@ void XnuDisplay::underlayRow(UnderlayView &view, uint32_t *line, int64_t y)
         memcpy(chroma + (first & ~1LL), view.chroma + (row / 2) * view.chromaRow + (first & ~1LL), (last | 1) - (first & ~1LL) + 1);
         for (int64_t x = first & ~1LL; x <= last; x += 2) {   // two pixels share their chroma
             const uint8_t cb = chroma[x], cr = chroma[x + 1];
-            const int32_t red = fCrRed[cr], green = fCbGreen[cb] + fCrGreen[cr], blue = fCbBlue[cb];
-            int32_t l = fLuma[luma[x]];
+            const int32_t red = yuv.crRed[cr], green = yuv.cbGreen[cb] + yuv.crGreen[cr], blue = yuv.cbBlue[cb];
+            int32_t l = yuv.luma[luma[x]];
             fUnderlayRow[x] = 0xff000000u | byteOf((l + red) >> 8) << 16 | byteOf((l + green) >> 8) << 8 | byteOf((l + blue) >> 8);
             if (x + 1 < view.width) {
-                l = fLuma[luma[x + 1]];
+                l = yuv.luma[luma[x + 1]];
                 fUnderlayRow[x + 1] = 0xff000000u | byteOf((l + red) >> 8) << 16 | byteOf((l + green) >> 8) << 8 | byteOf((l + blue) >> 8);
             }
         }
@@ -1880,10 +1900,12 @@ bool XnuDisplay::createDisplayAttributes()
     at<uint32_t>(timingData, 56) = fRefreshHz << 16;
     at<uint32_t>(timingData, 68) = hTotal * vTotal * fRefreshHz;   // pixel clock in Hz
     OSObject *timing = ioavTimingWithData(timingData, 2, 4);
+    const char *failed = "allocating the dictionaries or IOAV's color and timing elements";
     do {
         if (!attributes || !product || !chromaticity || !whitePoint || !transport || !sourceLimits || !scalingLimits || !colors ||
             !timings || !timingColors || !color || !timing)
             break;
+        failed = "putting the elements in their arrays";
         at<uint64_t>(color, kElementID) = kColorID;
         at<uint32_t>(color, kElementScore) = kColorID;
         at<uint64_t>(timing, kElementID) = kTimingID;
@@ -1891,15 +1913,18 @@ bool XnuDisplay::createDisplayAttributes()
         if (!colors->setObject(color) || !timingColors->setObject(color) || !timings->setObject(timing))
             break;
         ioavTimingSetColorElements(timing, timingColors);
+        failed = "the product attributes";
         if (!(appendString(product, "ManufacturerID", "APP") && appendNumber(product, "ProductID", 0) &&
               appendNumber(product, "SerialNumber", 0) && appendString(product, "ProductName", "xnulinux Display") &&
               appendNumber(product, "WeekOfManufacture", 24) && appendNumber(product, "YearOfManufacture", 2021)))
             break;
+        failed = "the chromaticity";
         if (!(appendDictionary(chromaticity, "Red", point(41943, 21627)) && appendDictionary(chromaticity, "Green", point(19661, 39322)) &&
               appendDictionary(chromaticity, "Blue", point(9830, 3932))))
             break;
         if (!appendNumber(whitePoint, "Gamma", 144179))   // 2.2
             break;
+        failed = "the display attributes";
         if (!(attributes->setObject("SupportsPQEOTF", kOSBooleanFalse) && attributes->setObject("ProductAttributes", product) &&
               attributes->setObject("Chromaticity", chromaticity) && attributes->setObject("DefaultColorSpaceIsSRGB", kOSBooleanFalse) &&
               attributes->setObject("DefaultWhitePoint", whitePoint) && attributes->setObject("SupportsStandby", kOSBooleanTrue) &&
@@ -1909,15 +1934,19 @@ bool XnuDisplay::createDisplayAttributes()
               appendNumber(attributes, "NativeFormatHorizontalPixels", width) && appendNumber(attributes, "NativeFormatVerticalPixels", height) &&
               appendNumber(attributes, "PreciseAspectRatio", (static_cast<uint64_t>(width) << 16) / height)))
             break;
+        failed = "the transport";
         if (!(appendString(transport, "Upstream", "Other") && appendString(transport, "Downstream", "Other")))
             break;
+        failed = "the source limits";
         if (!(appendNumber(sourceLimits, "MaxSrcBufferWidth", 16384) && appendNumber(sourceLimits, "MaxSrcBufferHeight", 16384) &&
               appendNumber(sourceLimits, "MaxSrcRectWidth", 8192) && appendNumber(sourceLimits, "MaxSrcRectTotal", 0) &&
               appendNumber(sourceLimits, "IOMFBMaxCompressedSizeInBytes", 0)))
             break;
         // no scaler: WindowServer offers the display's own size only
+        failed = "the scaling limits";
         if (!(appendNumber(scalingLimits, "RGBLayer_MinScaleFraction", 1) && appendNumber(scalingLimits, "RGBLayer_MaxScale", 1)))
             break;
+        failed = "the properties";
         setProperty("IOMFBUUID", "44726F69-6456-4D00-0000-000000000001");
         if (OSDictionary *prefs = OSDictionary::withCapacity(0)) {   // paravirtualized for WindowServer (see the class registration)
             setProperty("ParavirtDisplayPrefs", prefs);
@@ -1941,8 +1970,12 @@ bool XnuDisplay::createDisplayAttributes()
     OSSafeReleaseNULL(timingColors);
     OSSafeReleaseNULL(color);
     OSSafeReleaseNULL(timing);
-    if (!done || set_digital_out_mode(kColorID, kTimingID) != kIOReturnSuccess) {
-        IOLog("XnuDisplay: createDisplayAttributes failed\n");
+    if (done) {
+        failed = "setting the digital out mode";
+        done = set_digital_out_mode(kColorID, kTimingID) == kIOReturnSuccess;
+    }
+    if (!done) {
+        IOLog("XnuDisplay: createDisplayAttributes failed at %s\n", failed);
         return false;
     }
     return true;
@@ -1999,7 +2032,7 @@ IOReturn XnuDisplay::set_notify_tag_mask_gated(IOMFB_NotificationType type, IOMF
 {
     if (type != 3)
         return kIOReturnBadArgument;
-    at<uint32_t>(request, 120) = mask;
+    at<uint32_t>(request, kNotifyMask) = mask;
     return kIOReturnSuccess;
 }
 IOReturn XnuDisplay::supported_frame_info(unsigned int, unsigned int *, char (*)[64], unsigned int *) {return kIOReturnUnsupported;}
