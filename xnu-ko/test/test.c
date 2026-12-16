@@ -109,13 +109,19 @@ unsigned long fki_regs_reg(void *regs, unsigned int n) { return 0; }
 void fki_regs_set_pc(void *regs, unsigned long pc) {}
 void fki_regs_set_reg(void *regs, unsigned int n, unsigned long v) {}
 /* no helper thread runs, no network or host calls in a test; the rest as fki_arm64.c answers for an EL0 host's calls */
-void *fki_thread_start(int (*fn)(void *), void *arg, int cpu, const char *name) { return &held; }	/* made, and never run */
+static unsigned int host_woken_mask;
+void *fki_thread_start(int (*fn)(void *), void *arg, int cpu, const char *name) { return (void *)(unsigned long)(cpu + 1); }	/* made, and never run */
 void fki_thread_stop(void *thread) {}
 static int host_turns;	/* the turns a helper's loop makes when a case runs it itself */
 int fki_thread_should_stop(void) { return host_turns-- <= 0; }
 int fki_fatal_signal_pending(void) { return 0; }
 void fki_thread_wait(const volatile unsigned long *flag) {}
-void fki_thread_wake(void *thread) {}
+void fki_thread_wake(void *thread)
+{
+	unsigned long id = (unsigned long)thread;
+	if (id >= 1 && id <= 32)
+		host_woken_mask |= 1u << (id - 1);
+}
 /*
  * A host file is 1 MB long when opened. Read past that (what was appended after the load, as input_in's records are):
  * host_in, or host_in_err when it is not 0. fki_file_sync answers host_sync and counts the calls.
@@ -354,19 +360,21 @@ static void sym(const char *name, u64_t value)
 #define FIXUP (2 * PG + 0x100)
 #define EVENTS (2 * PG + 32)		/* linux64_host_events */
 #define PENDING (2 * PG + 0x400)	/* linux64_ipi_pending[LINUX64_CPU_SLOTS] */
+#define KERNEL_DATA_PAGES 5		/* room for linux64_ipi_pending[4096] (16 KB) plus metadata */
+#define KERNEL_SIZE ((2 + KERNEL_DATA_PAGES) * PG)
 #define TARGET (KV + PG)
 static void kernel(u64_t ts_addr, u32_t fixup)
 {
 	const u64_t ptr = 0xffULL << 43 | (TARGET & 0x7ffffffffffULL);	/* a rebase of TARGET, the chain's last */
-	const u32_t ts[4] = { 0, fixup, 3 * PG - 8, 0xffffffff };	/* 4-byte stride; the fixups; the end */
+	const u32_t ts[4] = { 0, fixup, KERNEL_SIZE - 8, 0xffffffff };	/* 4-byte stride; the fixups; the end */
 	struct seg64 *text;
 
 	header(0, 2);	/* MH_EXECUTE */
 	text = seg("__TEXT", 0, 2 * PG, 5);
 	sect(text, "__text", KV + PG, PG, S_ATTR_PURE_INSTRUCTIONS);
 	sect(text, "__thread_starts", ts_addr, sizeof(ts), 0);
-	seg("__DATA", 2 * PG, PG, 3);
-	symtab(3 * PG);
+	seg("__DATA", 2 * PG, KERNEL_DATA_PAGES * PG, 3);
+	symtab(KERNEL_SIZE);
 	sym("_arm_init", TARGET);
 	sym("_linux64_abi_version", KV + PG + 0x100);
 	sym("_linux64_hook", KV + 2 * PG);
@@ -379,7 +387,7 @@ static void kernel(u64_t ts_addr, u32_t fixup)
 	memcpy(file + 0x1000, ts, sizeof(ts));
 	*(u32_t *)(file + PG + 0x100) = LINUX64_ABI_VERSION;
 	*(u64_t *)(file + FIXUP) = ptr | 2ULL << 51;	/* the next one two strides on */
-	*(u64_t *)(file + FIXUP + 8) = *(u64_t *)(file + 3 * PG - 8) = ptr;
+	*(u64_t *)(file + FIXUP + 8) = *(u64_t *)(file + KERNEL_SIZE - 8) = ptr;
 	firmware[0].name = image; firmware[0].data = file; firmware[0].size = st->stroff + st->strsize;
 }
 
@@ -651,19 +659,19 @@ static int boot_data(uint64_t image_end)
 	/* /cpus: ml_parse_cpu_topology, pe_identify_machine, kexts/XnuCPU */
 	n = at("/cpus");
 	if (n) {
-		unsigned running = 0, slots[256] = { 0 };
+		unsigned running = 0, slots[LINUX64_CPU_SLOTS] = { 0 };
 
 		CK((int)n->nchildren == want.cpus && want.cpus <= 32, "/cpus has %u CPUs, not %d (XNU's tables hold 32)", n->nchildren, want.cpus);
 		for (c = n->child, i = 0; c; c = c->next, i++) {
-			uint32_t reg = (uint32_t)((host_mpidr ? host_mpidr(i) : (fki_u64)i) & 0xffff);
+			uint32_t reg = (uint32_t)((host_mpidr ? host_mpidr(i) : (fki_u64)i) & LINUX64_MPIDR_AFF_MASK);
 
 			snprintf(path, sizeof(path), "/cpus/cpu%d", i);
 			str(c, path, "name", path + 6);
 			str(c, path, "compatible", "xnulinux,cpu");	/* XnuCPU's IONameMatch */
 			str(c, path, "state", i ? "waiting" : "running");	/* ml_is_boot_cpu: one boot CPU */
 			running += xr_str_eq(xr_prop(c, "state"), "running");
-			u32(c, path, "reg", reg);			/* its MPIDR's Aff1:Aff0: ml_get_cpu_number; XnuCPU reads 4 bytes */
-			CK(!slots[(reg & 0xf) | (reg >> 4 & 0xf0)]++, "%s: its slot in XNU's per-CPU arrays (LINUX64_CPU_SLOT) is another CPU's too", path);
+			u32(c, path, "reg", reg);			/* its MPIDR's Aff2:Aff1:Aff0: ml_get_cpu_number; XnuCPU reads 4 bytes */
+			CK(!slots[LINUX64_CPU_SLOT(reg)]++, "%s: its slot in XNU's per-CPU arrays (LINUX64_CPU_SLOT) is another CPU's too", path);
 			u64(c, path, "timebase-frequency", host_hz);	/* pe_identify_machine: 8 bytes, or 4 */
 			u32(c, path, "cluster-type", want.ecpus >> i & 1 ? 'E' : 'P');
 			p = xr_prop(c, "device_type");
@@ -774,7 +782,7 @@ static int insmod(int want, int (*loaded)(void))
 static int rebased(void)
 {
 	const u64_t *d = (const u64_t *)((const char *)img.region.va + FIXUP), want = TARGET + img.slide;
-	int bad = d[0] != want || d[1] != want || d[(PG - 0x100) / 8 - 1] != want;
+	int bad = d[0] != want || d[1] != want || d[(KERNEL_DATA_PAGES * PG - 0x100) / 8 - 1] != want;
 
 	if (bad) printf("test: the three pointers are not TARGET's address in the region\n");
 	return bad;
@@ -800,7 +808,7 @@ static int c_wrap(void)		/* 16 EiB of framebuffer and 16 GiB of RAM: the sum is 
 /* A bare kernel's threaded fixups stay inside the image: -ENOEXEC otherwise */
 static int c_fixup(void)	/* at the region's end: the image, the boot data's room, 1 MB */
 {
-	kernel(KV + 0x1000, 3 * PG + 0x60000 + (1 << 20)); ram_mb = 1; fb_width = 0;
+	kernel(KV + 0x1000, KERNEL_SIZE + 0x60000 + (1 << 20)); ram_mb = 1; fb_width = 0;
 	return insmod(-8, 0);
 }
 static int c_starts(void) { kernel(0x4141414141414000ULL, FIXUP); return insmod(-8, 0); }
@@ -881,7 +889,7 @@ static int entered_right(void)
 	unsigned char hdr[sizeof(struct mh64) + 1024];
 	const struct mh64 *h = (const void *)hdr;
 	struct lc *l = (void *)(hdr + sizeof(*h));
-	int r = boot_data(3 * PG);
+	int r = boot_data(KERNEL_SIZE);
 	const uint64_t *v64 = (const void *)(at + 2 * PG);	/* the kernel's linux64_hook and linux64_slide, */
 	const uint32_t *v32 = (const void *)(at + 2 * PG + 16);	/* its linux64_host_abi_version, linux64_el0 and linux64_el0_caps */
 
@@ -943,6 +951,75 @@ static int c_cpus_max(void)
 }
 static fki_u64 mpidr_dup(int cpu) { return cpu == 2 ? 0x11 : (fki_u64)cpu; }	/* Aff0 17: CPU 1's slot (the low 4 bits) */
 static int c_cpus_slot(void) { small(); host_mpidr = mpidr_dup; cpus = 4; want.cpus = 2; return insmod(0, handed); }
+/* 3x4 multi-cluster SoC with MT=1: Aff2 = cluster (0..2), Aff1 = core (0..3), Aff0 = 0 (old 8-bit slot collided to 4) */
+static fki_u64 mpidr_3x4(int cpu) { return 0x81000000ULL | ((fki_u64)(cpu / 4) << 16) | ((fki_u64)(cpu % 4) << 8); }
+static int cpus_3x4_in_run_bad;
+static void cpus_3x4_in_run(void)
+{
+	int bad = 0;
+
+	/* CPU_START and IPI resolve Aff2 CPUs to the right Linux CPU and reject aliased Aff2 (>= 16) */
+	host_woken_mask = 0;
+	host_kicked_mask = 0;
+	xnu_hook_body(0, LINUX64_CALL_CPU_START, 0x20300ULL, 0xdeadbeefUL);	/* cluster 2, core 3 -> Linux CPU 11 */
+	CK(host_woken_mask == (1u << 11) && cpu_start_arg[11] == 0xdeadbeefUL,
+	    "CPU_START 0x20300 woke mask %#x (arg %#lx), not CPU 11", host_woken_mask, cpu_start_arg[11]);
+	xnu_hook_body(0, LINUX64_CALL_IPI, 0x10200ULL, 0);			/* cluster 1, core 2 -> Linux CPU 6 */
+	CK(host_kicked_mask == (1u << 6), "IPI 0x10200 kicked mask %#x, not CPU 6", host_kicked_mask);
+	/* Aff2=0x11 aliases slot of Aff2=0x01, but cpu_mpidr mismatch must be rejected */
+	host_woken_mask = 0;
+	host_kicked_mask = 0;
+	xnu_hook_body(0, LINUX64_CALL_CPU_START, 0x110200ULL, 0xcafebabeUL);
+	xnu_hook_body(0, LINUX64_CALL_IPI, 0x110200ULL, 0);
+	CK(host_woken_mask == 0 && host_kicked_mask == 0,
+	    "aliased MPIDR 0x110200 woke %#x / kicked %#x, expected neither", host_woken_mask, host_kicked_mask);
+	cpus_3x4_in_run_bad = bad;
+}
+static int cpus_3x4_ops(void)
+{
+	int bad = handed() | cpus_3x4_in_run_bad;
+
+	/* verify every slot round-trips through linux64_mpidr_from_slot and 3x4 gets 12 distinct slots */
+	for (unsigned s = 0; s < LINUX64_CPU_SLOTS; s++) {
+		u64_t m = linux64_mpidr_from_slot(s);
+		CK(LINUX64_CPU_SLOT(m) == s, "slot %#x round-tripped to %#x via MPIDR %#llx", s, LINUX64_CPU_SLOT(m), X(m));
+		if (LINUX64_CPU_SLOT(m) != s) break;
+	}
+	return bad;
+}
+static int c_cpus_3x4(void)
+{
+	small();
+	sym("_linux64_cpu_entry", TARGET);
+	firmware[0].size = st->stroff + st->strsize;
+	host_cpus = 12; host_mpidr = mpidr_3x4; cpus = 12; want.cpus = 12;
+	in_run = cpus_3x4_in_run;
+	return insmod(0, cpus_3x4_ops);
+}
+static fki_u64 mpidr_aff2_edge(int cpu)
+{
+	static const fki_u64 m[4] = { 0x80000000ULL, 0x800f0f0fULL, 0x800a0503ULL, 0x80010000ULL };
+	return m[cpu];
+}
+static int c_cpus_aff2_edge(void) { small(); host_mpidr = mpidr_aff2_edge; cpus = want.cpus = 4; return insmod(0, handed); }
+static fki_u64 mpidr_aff2_dup(int cpu) { return cpu == 2 ? 0x80100000ULL : (0x80000000ULL | ((fki_u64)cpu << 16)); }	/* Aff2=16 wraps to slot 0 */
+static int c_cpus_aff2_dup(void) { small(); host_mpidr = mpidr_aff2_dup; cpus = 4; want.cpus = 2; return insmod(0, handed); }
+static fki_u64 mpidr_el0_non_roundtrip_sec(int cpu)
+{
+	static const fki_u64 m[4] = { 0x80000000ULL, 0x80010200ULL, 0x80001000ULL, 0x80020000ULL };	/* CPU 2: Aff1=16 */
+	return m[cpu];
+}
+static int c_el0_mpidr_non_roundtrip_sec(void)
+{
+	small(); host_caps = FKI_CAP_EL0 | FKI_CAP_PAC; host_mpidr = mpidr_el0_non_roundtrip_sec; cpus = 4; want.cpus = 2;
+	return insmod(0, handed);
+}
+static fki_u64 mpidr_el0_non_roundtrip_boot(int cpu) { (void)cpu; return 0x80000010ULL; }	/* CPU 0: Aff0=16 */
+static int c_el0_mpidr_non_roundtrip_boot(void)
+{
+	small(); host_caps = FKI_CAP_EL0 | FKI_CAP_PAC; host_mpidr = mpidr_el0_non_roundtrip_boot; cpus = 1;
+	return insmod(-22, 0) || strcmp(last_log, "xnu: no usable boot CPU MPIDR") != 0;
+}
 
 /* the names: the model (the product type), the chip's and the GPU's for System Information */
 static int c_names(void)
@@ -1021,10 +1098,10 @@ static int synced(void)
 	long long r = 1;
 	int bad = 0;
 
-	xnu_hook_body(LINUX64_CALL_DISK_SYNC, (unsigned long)&r, 0);
+	xnu_hook_body(0, LINUX64_CALL_DISK_SYNC, (unsigned long)&r, 0);
 	CK(r == 0 && host_syncs == 1, "a flush: %lld after %d fsyncs, not 0 after 1", r, host_syncs);
 	host_sync = -5;
-	xnu_hook_body(LINUX64_CALL_DISK_SYNC, (unsigned long)&r, 0);
+	xnu_hook_body(0, LINUX64_CALL_DISK_SYNC, (unsigned long)&r, 0);
 	CK(r == -5 && host_syncs == 2, "a flush whose fsync fails with -EIO: %lld after %d fsyncs", r, host_syncs);
 	return bad;
 }
@@ -1034,7 +1111,7 @@ static int not_synced(void)
 	long long r = 1;
 	int bad = 0;
 
-	xnu_hook_body(LINUX64_CALL_DISK_SYNC, (unsigned long)&r, 0);
+	xnu_hook_body(0, LINUX64_CALL_DISK_SYNC, (unsigned long)&r, 0);
 	CK(r == -6 && host_syncs == 0, "a flush without a disk: %lld after %d fsyncs, not -6 after 0", r, host_syncs);
 	return bad;
 }
@@ -1046,7 +1123,7 @@ static long input_read(void *buf, unsigned long len)
 {
 	struct linux64_buf_req q = { .buf = buf, .len = len, .result = 1 };
 
-	xnu_hook_body(LINUX64_CALL_INPUT_READ, (unsigned long)&q, 0);
+	xnu_hook_body(0, LINUX64_CALL_INPUT_READ, (unsigned long)&q, 0);
 	return (long)q.result;
 }
 static int input_events(void)
@@ -1097,7 +1174,7 @@ static long chan_op(unsigned int chan, unsigned int op, void *buf, unsigned long
 {
 	struct linux64_chan_req q = { .chan = chan, .op = op, .buf = buf, .len = len, .result = 1 };
 
-	xnu_hook_body(LINUX64_CALL_CHAN, (unsigned long)&q, 0);
+	xnu_hook_body(0, LINUX64_CALL_CHAN, (unsigned long)&q, 0);
 	if (state) *state = q;
 	return (long)q.result;
 }
@@ -1105,7 +1182,7 @@ static long console_read(void *buf, unsigned long len)
 {
 	struct linux64_buf_req q = { .buf = buf, .len = len, .result = 1 };
 
-	xnu_hook_body(LINUX64_CALL_CONSOLE_READ, (unsigned long)&q, 0);
+	xnu_hook_body(0, LINUX64_CALL_CONSOLE_READ, (unsigned long)&q, 0);
 	return (long)q.result;
 }
 static int console_typed(void)
@@ -1760,6 +1837,11 @@ static const struct { const char *what; int (*run)(void); } cases[] = {
 	{ "CPUs told apart by MPIDR affinity 1: each node's reg is its CPU's", c_cpus_aff1 },
 	{ "cpus=64 on a host of 64: the 32 XNU's tables hold", c_cpus_max },
 	{ "a host CPU whose MPIDR has another's slot: the CPUs below it", c_cpus_slot },
+	{ "3x4 multi-cluster MPIDR (Aff2 clusters): 12 distinct slots, CPU_START, IPI and alias rejection", c_cpus_3x4 },
+	{ "MPIDR Aff2 boundary values (up to 0x0f0f0f -> slot 4095): distinct slots and reg values", c_cpus_aff2_edge },
+	{ "a host CPU whose MPIDR Aff2 wraps to an existing slot (Aff2=16): the CPUs below it", c_cpus_aff2_dup },
+	{ "EL0 host: a secondary CPU whose MPIDR does not round-trip through 4+4+4 slot is cut", c_el0_mpidr_non_roundtrip_sec },
+	{ "EL0 host: a boot CPU whose MPIDR does not round-trip through 4+4+4 slot is refused", c_el0_mpidr_non_roundtrip_boot },
 	{ "model, soc_name and gpu_model: in the root, /product and /sgx", c_names },
 	{ "soc_name and gpu_model given empty: no property", c_names_empty },
 	{ "serial, ecid, dram_type, dram_vendor and disk_medium: in the root and /chosen", c_hardware },

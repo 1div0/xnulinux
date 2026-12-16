@@ -5,11 +5,11 @@ k27/segaddrs.sh, the -segaddr list the kernel is linked with, for a host that ha
 
     kernel-slots.py LAYOUT.json KERNEL.macho [--write k27/segaddrs.sh] [--kernelcache KERNELCACHE]
 
-The slots follow the kernel's size, and scripts/vm-xnu-rebuild.sh works them out again after every kernel build. Left
-to macOS-DroidVM's segaddrs.sh, which is for its own kernel, __TEXT_EXEC is larger than its slot with xnu-patches: the
-linker lays it over __KLD and __LAST without a word, and scripts/free-kc/build.sh ends in kclink's "segments __TEXT_EXEC
-and __PRELINK_INFO overlap". (macOS-DroidVM's k27/kc27-layout.py, which did this from the kernelcache itself, puts the
-kernel's __TEXT at the fixed offset 0x4000: it refuses a kernelcache whose first segment is larger, as 27.3's is.)
+The slots follow the kernel's size: scripts/vm-xnu-rebuild.sh links each kernel first without slots (an empty
+segaddrs.sh, __TEXT,__cstring still in __TEXT), has this script measure it, and links it again at the slots written,
+never at fixed ones a grown kernel no longer fits. (macOS-DroidVM's
+k27/kc27-layout.py, which did this from the kernelcache itself, puts the kernel's __TEXT at the fixed offset 0x4000: it
+refuses a kernelcache whose first segment is larger, as 27.3's is.)
 
 --kernelcache KERNELCACHE says whether layout.json is of that kernelcache (every number in it read back from it) and
 stops when it is not: the numbers are one macOS build's, and a kernel laid out by another build's would link without a

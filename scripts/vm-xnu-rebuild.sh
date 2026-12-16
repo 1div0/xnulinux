@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # Inside the VM: apply xnulinux's XNU patches to the k27 tree, rebuild the kernel incrementally, build xnulinux's kexts,
 # and (when the macOS 27.3 kernelcache is there) relink the kernel collection with Apple's kexts. The kernel's segment slots
-# inside the collection (k27/segaddrs.sh) follow the kernel's size: when scripts/free-kc/kernel-slots.py moves them, the kernel is linked again.
+# inside the collection (k27/segaddrs.sh) follow the kernel's size: a first link without them is measured, and only the
+# second, at the slots scripts/free-kc/kernel-slots.py works out, is kept.
 set -e -o pipefail	# a failed kernel build stops here: never repackage the previous kernel
 POC=${POC:-$(cd "$(dirname "$0")/.." && pwd)}	# this repository: its patches, kexts and linker
 cd ~/w/dvm
@@ -49,18 +50,21 @@ mirror() {	# mirror SRC DST: DST holds exactly SRC's files
 rm -rf $T/osfmk/corecrypto $T/osfmk/arm64/corecrypto
 mirror "$P"/corecrypto/include/corecrypto $T/EXTERNAL_HEADERS/corecrypto
 mirror "$P"/corecrypto/kernel $T/osfmk/xnulinux_crypto
+# the measuring link, without slots (k27/segaddrs.sh is this script's output): slots left from an earlier kernel can be too
+# small for this one, and ld stops on them. The measured kernel is moved aside, where nothing packages it
+: > k27/segaddrs.sh
 t=$SECONDS; JOBS=12 bash k27/build-kernel27.sh 2>&1 | tail -15; echo "kernel: $((SECONDS - t)) s"
+mv out/k27/kernel-k27.macho out/k27/kernel-measure.macho
 sudo mkdir -p /lib/firmware/xnu	# where xnu.ko takes the kernel and the collection from: a new host has none
-cp k27/segaddrs.sh /tmp/segaddrs.before
-# the kernel's slots in the collection, from layout.json (scripts/free-kc/kernel-slots.py); with the kernelcache the script
+# the kernel's slots in the collection, from layout.json and the measured kernel's sizes; with the kernelcache the script
 # also checks that layout.json is of that one's macOS build
 SLOTS_OF=(); [ -e "$KC" ] && SLOTS_OF=(--kernelcache "$KC")
-python3 "$POC"/scripts/free-kc/kernel-slots.py "$POC"/scripts/free-kc/layout.json out/k27/kernel-k27.macho --write k27/segaddrs.sh \
+python3 "$POC"/scripts/free-kc/kernel-slots.py "$POC"/scripts/free-kc/layout.json out/k27/kernel-measure.macho --write k27/segaddrs.sh \
   "${SLOTS_OF[@]}" | tail -1
-if ! cmp -s /tmp/segaddrs.before k27/segaddrs.sh; then
-  echo "kernel slots moved: linking the kernel again"
-  JOBS=12 bash k27/build-kernel27.sh 2>&1 | tail -3
-fi
+rm out/k27/kernel-measure.macho
+[ -s k27/segaddrs.sh ] || { echo "k27/segaddrs.sh: kernel-slots.py wrote no slots" >&2; exit 1; }
+echo "linking the kernel at its slots"
+JOBS=12 bash k27/build-kernel27.sh 2>&1 | tail -3
 # xnulinux's own kexts (kexts/*/NAME.json + NAME.cpp), built against the k27 kernel's objects. With or without Apple's
 # kernelcache: the collection without Apple's kexts (scripts/free-kc/build.sh) links XnuCPU, XnuDisk, XnuDrm and XnuChan
 # too, and compiles its kexts against build/netinc; with the kernelcache they are linked into the collection below

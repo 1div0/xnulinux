@@ -23,13 +23,17 @@ cat > "$P/scripts/free-kc/lib.sh" <<'EOF'
 O=$HOME/w/free-kc/obj
 nfs_kexts() { mkdir -p "$O/specs"; for k in triggers nfs; do echo "{\"name\": \"$k\"}" > "$O/specs/$k.json"; done; echo "nfs kexts: built"; }
 EOF
-# the kernel's slots from layout numbers (scripts/free-kc/kernel-slots.py): a stand-in that says which kernelcache it was given
+# the kernel's slots from layout numbers (scripts/free-kc/kernel-slots.py): a stand-in that says which kernelcache it was
+# given, and stops unless the kernel it measures was linked with no slots (SLOTS_EMPTY=1: it writes none)
 SLOTS=$P/scripts/free-kc/kernel-slots.py; mkdir -p "$P/scripts/free-kc"
 cat > "$SLOTS" <<'EOF'
-import sys
+import os, sys
 a = sys.argv
-assert a[1].endswith('scripts/free-kc/layout.json') and a[2] == 'out/k27/kernel-k27.macho', a
-open(a[a.index('--write') + 1], 'w').write('slots from the layout numbers\n')
+assert a[1].endswith('scripts/free-kc/layout.json') and a[2] == 'out/k27/kernel-measure.macho', a
+measured = open(a[2]).read()
+if measured != 'kernel linked with: \n':
+    sys.exit('measured a kernel linked at fixed slots: ' + measured)
+open(a[a.index('--write') + 1], 'w').write('' if os.environ.get('SLOTS_EMPTY') else 'slots from the layout numbers\n')
 print('kernel slots: written' + (', checked against ' + a[a.index('--kernelcache') + 1] if '--kernelcache' in a else ''))
 EOF
 mkdir -p "$P/xnu-patches/include" "$P/xnu-patches/corecrypto/include/corecrypto" "$P/xnu-patches/corecrypto/kernel" \
@@ -46,8 +50,14 @@ cat > "$P/xnu-patches/0001-a.patch" <<'EOF'
 -int a;
 +int a = 1;
 EOF
-echo 'mkdir -p out/k27; echo kernel > out/k27/kernel-k27.macho; echo built >> k27/builds; echo "kernel built"' > "$D/k27/build-kernel27.sh"
-: > "$D/k27/segaddrs.sh"
+# the kernel build: records the slots of each link (k27/builds) and writes them into the "kernel"; with k27/fail-at-slots
+# a link at slots fails, as ld does
+cat > "$D/k27/build-kernel27.sh" <<'EOF'
+mkdir -p out/k27; s=$(cat k27/segaddrs.sh); echo "built with: $s" >> k27/builds
+if [ -n "$s" ] && [ -e k27/fail-at-slots ]; then echo "ld: the link at the slots failed"; exit 1; fi
+echo "kernel linked with: $s" > out/k27/kernel-k27.macho; echo "kernel built"
+EOF
+echo 'stale slots of an earlier kernel' > "$D/k27/segaddrs.sh"	# what an earlier build left: non-empty, too small now
 cat > "$D/scripts/build-native-kext.py" <<'EOF'
 import os, sys
 d = 'out/x12377/native-kexts/' + sys.argv[1]; os.makedirs(d, exist_ok=True)
@@ -70,7 +80,28 @@ check '... and no collection of Apple kexts is linked or installed' not test -e 
 check '... nor the NFS kexts that go with them' not grep -q 'nfs kexts: built' "$T/out"
 check '... the kernel gets its slots from the layout numbers, with no kernelcache to check them against' \
   eval "grep -qx 'slots from the layout numbers' '$D/k27/segaddrs.sh' && ! grep -q 'checked against' '$T/out'"
-check '... and is linked again for them, once' [ "$(grep -c built "$D/k27/builds")" = 2 ]
+check '... the first link is without the stale slots, the second at the computed ones, and there are only two' \
+  [ "$(cat "$D/k27/builds")" = "$(printf 'built with: \nbuilt with: slots from the layout numbers')" ]
+check '... and the kernel installed is the second one' grep -qx 'kernel linked with: slots from the layout numbers' "$F/kernel.macho"
+check '... and the measured kernel is gone' not test -e "$D/out/k27/kernel-measure.macho"
+[ $FAILED = 0 ] || sed 's/^/    | /' "$T/out"
+
+# the link at the slots fails: the script stops, and installs nothing (not the measured kernel)
+rm -rf "$VM/lib/firmware/xnu" "$D/k27/builds" "$D/out/k27/kernel-k27.macho"; touch "$D/k27/fail-at-slots"
+/bin/bash "$P/scripts/vm-xnu-rebuild.sh" > "$T/out" 2>&1; s=$?
+check 'the link at the slots fails: the script fails, after the two links' [ $s != 0 -a "$(grep -c built "$D/k27/builds")" = 2 ]
+check '... and installs no kernel, nor leaves the measured one where it would be packaged' \
+  not test -e "$F/kernel.macho" -o -e "$D/out/k27/kernel-k27.macho"
+[ $FAILED = 0 ] || sed 's/^/    | /' "$T/out"
+rm -f "$D/k27/fail-at-slots"
+
+# kernel-slots.py writes no slots: the script stops before linking again, and installs nothing
+rm -rf "$VM/lib/firmware/xnu" "$D/k27/builds" "$D/out/k27/kernel-k27.macho"
+SLOTS_EMPTY=1 /bin/bash "$P/scripts/vm-xnu-rebuild.sh" > "$T/out" 2>&1; s=$?
+check 'no slots written: an error that says so, after the measuring link alone' \
+  eval '[ "$s" != 0 ] && grep -q "kernel-slots.py wrote no slots" "$T/out" && [ "$(grep -c built "$D/k27/builds")" = 1 ]'
+check '... and no kernel installed, nor the measured one left where it would be packaged' \
+  not test -e "$F/kernel.macho" -o -e "$D/out/k27/kernel-k27.macho"
 [ $FAILED = 0 ] || sed 's/^/    | /' "$T/out"
 
 # XNU_ASSERTIONS=0: the option's patch after the series; without it again, the file it changed is the tree's own
